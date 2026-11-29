@@ -139,7 +139,7 @@ internal class TurnExecutor(private val host: Host) {
             // 悬空调用与非法工具参数（见 [HistorySanitizer.repairHistory]），请求期再把「引用式」图片
             // 水合回 base64。三者都只作用于请求副本，日志/内存不回写。
             messages = replayableHistory(
-                RequestProjections.project(host.attachments, host.diagnostics, modelVisibleHistory(contextMessages)),
+                RequestProjections.project(host.attachments, modelVisibleHistory(contextMessages)),
                 settings.replayThinking,
             ),
             tools = inputs.tools.map { LlmToolSpec(it.name, it.description, it.parameters) },
