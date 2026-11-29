@@ -53,6 +53,16 @@ jobs:
           ./gradlew :app:assembleDebug :plugin-api:test :app:testDebugUnitTest --no-daemon \
             -Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/34.0.0/aapt2
 
+      # 每次 push main 都留存 debug APK：构建与测试在同一次 gradle 调用里，
+      # 用 always() 保证即使后面的测试步骤失败也能拿到已经编好的包。
+      - name: Upload debug APK
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kair-debug-apk-${{ github.run_number }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: warn
+
       # U15：CI 绿 ≠ B 层验过。打印逐类 skip，并让 9 个 Linux-only 类在 skipped≠0
       # 或根本没出现在结果里时直接失败。清单与 LinuxOnlyGuardTest.allowed 对应。
       - name: Check Linux-only classes ran (skip=0)
