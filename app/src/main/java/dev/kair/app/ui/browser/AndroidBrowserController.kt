@@ -204,7 +204,7 @@ internal class AndroidBrowserController(
             try {
                 windows.withVisibleCapture { frame ->
                     val view = ensureView()
-                    // 等窗口真正画出这一帧再抓：贴边滑回 / 刚显示时都会截到黑屏。
+                    // 等窗口真正画出这一帧再抓：刚显示 / 重建时都会截到黑屏。
                     awaitRenderedFrame(view, frame.window)
                     captureViewportPng(view, frame)
                 }

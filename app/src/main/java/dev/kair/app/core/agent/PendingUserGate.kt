@@ -72,6 +72,19 @@ internal class PendingUserGate<Req : Any, Ans>(
     /** 当前待决项，按**展示会话 id** 索引；UI 用自己会话的 id 取对应卡片。 */
     val pending: StateFlow<Map<String, Req>> = _pending.asStateFlow()
 
+    /**
+     * 当前等待的**截止时刻**（`System.currentTimeMillis()` 口径），按展示会话 id 索引。
+     *
+     * 之所以把截止时刻而不是「剩余秒数」交给 UI：卡片可以在每次重组 / 转屏时用
+     * `deadline - now` 重新算剩余，不用自己猜一个起点，也不会因转屏重置倒计时。
+     * 只有真正展示中（拿到会话锁）的请求才有条目；排队等上一条时不计时，符合
+     * [timeoutMillis] 的语义。
+     */
+    private val _deadlines = MutableStateFlow<Map<String, Long>>(emptyMap())
+
+    /** 展示会话 id -> 截止时刻（epoch millis）；无条目表示该会话当前不计时。 */
+    val deadlines: StateFlow<Map<String, Long>> = _deadlines.asStateFlow()
+
     /** 超时秒数（UI 提示用）；0 表示不限时。 */
     val timeoutSeconds: Long get() = if (timeoutMillis > 0) timeoutMillis / 1000 else 0
 
@@ -89,8 +102,10 @@ internal class PendingUserGate<Req : Any, Ans>(
                 fastPath?.invoke(req)?.let { return@withLock it }
 
                 val deferred = CompletableDeferred<Ans>()
+                val deadline = if (timeoutMillis > 0) System.currentTimeMillis() + timeoutMillis else null
                 waiting[owner] = deferred
                 _pending.update { it + (owner to req) }
+                if (deadline != null) _deadlines.update { it + (owner to deadline) }
                 val answer = try {
                     if (timeoutMillis > 0) {
                         try {
@@ -106,6 +121,7 @@ internal class PendingUserGate<Req : Any, Ans>(
                     _pending.update { current ->
                         if (current[owner]?.let(idOf) == idOf(req)) current - owner else current
                     }
+                    if (deadline != null) _deadlines.update { it - owner }
                     waiting.remove(owner, deferred)
                 }
                 // 仍在会话锁内：让「记住本次决定」与「下一个排队请求看到它」串行化。

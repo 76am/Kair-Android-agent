@@ -247,6 +247,9 @@ class DocsConsistencyTest {
         "app/src/main/java/dev/kair/app/core/agent/AgentSession.kt", // `${e.message ?: "中文"}` 兜底（压缩失败 / 摘要请求失败随 CompactionRunner 搬走，剩下的登记仍在）
         "app/src/main/java/dev/kair/app/core/agent/CompactionRunner.kt", // 同上两处兜底随 A5 第二步搬到这里（诊断文本，落 Diagnostics 面板）
         "app/src/main/java/dev/kair/app/core/agent/TurnExecutor.kt", // 「未知错误」兜底
+        // 2026-11-29 U123 新增：图片预算提示正文（「已省略较早的 N 张」）—— core 拿不到 Context，
+        // 经 Diagnostics.notice 落界面，同 `stepLimitNoteText` 先例。
+        "app/src/main/java/dev/kair/app/core/agent/RequestProjections.kt",
         // 2026-11-06 U48 新增：步数用尽提示正文（`stepLimitNoteText`）—— 随会话持久化、
         // core 拿不到 Context 的内核会话文本（AGENTS.md §4 例外，同 `stalledUpstreamMessage` 先例）。
         "app/src/main/java/dev/kair/app/core/agent/TurnRunner.kt",
@@ -294,7 +297,10 @@ class DocsConsistencyTest {
         "app/src/main/java/dev/kair/app/core/skills/Skill.kt", // 「读取失败」与「内容为空」的兜底文本
         "app/src/main/java/dev/kair/app/core/storage/PromptPresetStore.kt", // 预设类型标签
         "app/src/main/java/dev/kair/app/core/storage/Storage.kt", // 会话文件读取失败说明
-        "app/src/main/java/dev/kair/app/core/subagent/Subagent.kt", // 「子智能体」标题文本
+        // U117：`subagent` 工具从 Subagent.kt 拆出 SubagentTool.kt 后，两处各留一份中文字面量：
+        // SubagentTool 的默认名「子智能体」，Subagent.kt 里 publish 的 ifBlank 兜底。
+        "app/src/main/java/dev/kair/app/core/subagent/Subagent.kt",
+        "app/src/main/java/dev/kair/app/core/subagent/SubagentTool.kt",
         "plugin-api/src/main/kotlin/dev/kair/app/core/tools/CommandRunner.kt", // plugin-api：契约默认文本
     )
 
@@ -495,11 +501,10 @@ class DocsConsistencyTest {
          * 白名单之外的都不扫：`docs/adr`（拍板记录）、`docs/review` / `docs/handoff`
          * （时点记录）、`docs/tasks` 与 `docs/架构加固计划.md`（候选形状）。
          */
-        // 公开快照：内部流程文档（团队分工）不随公开库分发。它本身没有 TurnState 行，
-        // 上面两份已写全四个状态名，守卫覆盖面不变。
         val TURN_STATE_DOCS = listOf(
             "docs/架构与内核边界.md",
             "AGENTS.md",
+            "docs/团队分工与交付流程.md",
         )
 
         val CJK = Regex("""[\u3400-\u9FFF]""")

@@ -51,15 +51,27 @@ internal suspend fun deliverNote(
     sink: () -> NoteSink?,
     taskId: String,
     note: String,
+): Boolean = deliverNoteWithMarker(sink, "[background task $taskId:", note)
+
+/**
+ * 投递一条带**判重头部**的系统通知：后台任务与后台子智能体共用这一条通道，
+ * 差别只在头部（[marker]）。其余语义（补投 3 次、忙时入 STEER）逐字相同。
+ *
+ * @return 通知是否已落地（历史或队列里有它）。
+ */
+internal suspend fun deliverNoteWithMarker(
+    sink: () -> NoteSink?,
+    marker: String,
+    note: String,
 ): Boolean {
     repeat(3) {
         val target = sink() ?: return false
-        if (hasNote(target.messages.value, target.queuedMessages(), taskId)) return true
+        if (hasNoteMarked(target.messages.value, target.queuedMessages(), marker)) return true
         target.sendNote(note)
         // 忙时通知进队列：这一步同步就能确认。空闲时 send 起新回合，落历史是异步的，等一拍。
-        if (hasNote(target.messages.value, target.queuedMessages(), taskId)) return true
+        if (hasNoteMarked(target.messages.value, target.queuedMessages(), marker)) return true
         val landed = withTimeoutOrNull(2_000) {
-            target.messages.first { hasNote(it, target.queuedMessages(), taskId) }
+            target.messages.first { hasNoteMarked(it, target.queuedMessages(), marker) }
         }
         if (landed != null) return true
     }
@@ -79,8 +91,15 @@ internal fun hasNote(
     messages: List<ChatMessage>,
     queued: List<ChatMessage>,
     taskId: String,
-): Boolean {
-    val marker = "[background task $taskId:"
-    return messages.any { it.isSystemNote && it.text.startsWith(marker) } ||
-        queued.any { it.isSystemNote && it.text.startsWith(marker) }
-}
+): Boolean = hasNoteMarked(messages, queued, "[background task $taskId:")
+
+/**
+ * 同 [hasNote]，判重头部由调用方给出：后台子智能体用 `[subagent <id>:`，两种通知互不相认
+ * （同一个 id 前缀在两类任务之间没有语义）。
+ */
+internal fun hasNoteMarked(
+    messages: List<ChatMessage>,
+    queued: List<ChatMessage>,
+    marker: String,
+): Boolean = messages.any { it.isSystemNote && it.text.startsWith(marker) } ||
+    queued.any { it.isSystemNote && it.text.startsWith(marker) }

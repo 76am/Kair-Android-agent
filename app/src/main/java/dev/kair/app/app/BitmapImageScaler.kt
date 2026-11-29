@@ -17,18 +17,33 @@ import java.util.Base64
  * 全仓**只这一处**做位图解码 / 缩放 / 重编码，由 `ImageScalingGuardTest` 钉死。
  *
  * 质量口径：`inSampleSize` 先按 2 的幂降到仍在上限之上（避免 12MP 原图常驻内存），
- * 再用 `createScaledBitmap(filter = true)` 收到准确尺寸；不做激进质量压缩 ——
+ * 再用 `createScaledBitmap(filter = true)` 收到准确尺寸；不超字节上限时不做激进质量压缩 ——
  * 无 alpha 走 JPEG 92，有 alpha（截图 / 图标）走 PNG 无损，避免「压糊」与透明区变黑。
+ *
+ * 字节上限（U123）：像素合规不等于发得出去。一张 1600×1200 的 PNG 截图可以长到 5.7MB，
+ * 五张就是一发 36M 字符的请求。所以字节超限时走阶梯：JPEG 质量 85→70→55→40，
+ * 还压不下就逐级缩小尺寸（0.7 → 0.5 → 0.35），直到落进上限。
  */
 object BitmapImageScaler : ImageDownscaler.Scaler {
 
+    /** JPEG 质量阶梯（字节超限时逐级下压）。 */
+    private val JPEG_QUALITY_LADDER = intArrayOf(85, 70, 55, 40)
+
+    /** 质量压到底仍超限时的尺寸阶梯（相对当前尺寸）。 */
+    private val SIZE_LADDER = floatArrayOf(0.7f, 0.5f, 0.35f)
+
     /**
-     * 解码 → 按 EXIF 转正 → 缩到上限内 → 重编码。尺寸超限需要缩放时才动字节。
+     * 解码 → 按 EXIF 转正 → 缩到上限内 → 重编码。尺寸超限或字节超限才动字节。
      *
      * **允许抛**（坏 base64 / 解码失败 / 内存不足）：降级为原图的落点只有一个，
      * 在内核侧 [ImageDownscaler.store] 里，这里不再自己吞异常。
      */
-    override fun scale(base64: String, mediaType: String, maxPixels: Long): ImageDownscaler.Scaled? {
+    override fun scale(
+        base64: String,
+        mediaType: String,
+        maxPixels: Long?,
+        maxBytes: Long,
+    ): ImageDownscaler.Scaled? {
         val bytes = Base64.getDecoder().decode(base64)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -39,14 +54,19 @@ object BitmapImageScaler : ImageDownscaler.Scaler {
         val swap = orientation >= EXIF_TRANSPOSE
         val displayWidth = if (swap) bounds.outHeight else bounds.outWidth
         val displayHeight = if (swap) bounds.outWidth else bounds.outHeight
-        val sample = sampleSize(bounds.outWidth, bounds.outHeight, maxPixels)
+        val pixelCap = maxPixels?.takeIf { it > 0L }
+        val sample = pixelCap?.let { sampleSize(bounds.outWidth, bounds.outHeight, it) } ?: 1
         // 走到这里 target 为 null 只有一种正常含义：尺寸本来没超限。
         // bounds=0x0 是解码器读不出尺寸（坏字节），日志里靠 bounds 字段把两者分开。
-        val target = ImageDownscaler.targetSize(displayWidth, displayHeight, maxPixels)
-            ?: return logNull(
+        val target = pixelCap?.let { ImageDownscaler.targetSize(displayWidth, displayHeight, it) }
+        val overBytes = bytes.size > maxBytes
+        if (target == null && !overBytes) {
+            return logNull(
                 "under-cap",
-                "bounds=${bounds.outWidth}x${bounds.outHeight} exif=$orientation cap=$maxPixels",
+                "bounds=${bounds.outWidth}x${bounds.outHeight} exif=$orientation cap=${pixelCap ?: "none"} " +
+                    "bytes=${bytes.size}/$maxBytes",
             )
+        }
         // 降采样后仍解不出位图，真机上基本都是分配失败；内核那行会同时给出退回原图的证据。
         val decoded = BitmapFactory.decodeByteArray(
             bytes,
@@ -55,31 +75,57 @@ object BitmapImageScaler : ImageDownscaler.Scaler {
             BitmapFactory.Options().apply { inSampleSize = sample },
         ) ?: return logNull(
             "decode-failed",
-            "bounds=${bounds.outWidth}x${bounds.outHeight} sample=$sample cap=$maxPixels",
+            "bounds=${bounds.outWidth}x${bounds.outHeight} sample=$sample cap=${pixelCap ?: "none"}",
         )
         val oriented = orient(decoded, orientation)
-        val scaled = if (oriented.width == target.width && oriented.height == target.height) {
+        val sized = if (target == null || (oriented.width == target.width && oriented.height == target.height)) {
             oriented
         } else {
             Bitmap.createScaledBitmap(oriented, target.width, target.height, true)
         }
-        val lossless = scaled.hasAlpha()
-        val out = ByteArrayOutputStream()
-        val format = if (lossless) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-        if (!scaled.compress(format, if (lossless) 100 else 92, out)) {
-            return logNull("compress-failed", "out=${scaled.width}x${scaled.height} format=$format")
+        val lossless = sized.hasAlpha()
+        var current = sized
+        var png = lossless
+        var quality = if (lossless) 100 else 92
+        var encoded = compress(current, png, quality)
+            ?: return logNull("compress-failed", "out=${current.width}x${current.height} png=$png")
+        // 字节超限：先下压 JPEG 质量（透明区会变黑，但发不出去比黑边严重），再缩尺寸。
+        if (encoded.size > maxBytes) {
+            png = false
+            for (q in JPEG_QUALITY_LADDER) {
+                quality = q
+                encoded = compress(current, png = false, q) ?: continue
+                if (encoded.size <= maxBytes) break
+            }
         }
-        val encoded = Base64.getEncoder().encodeToString(out.toByteArray())
+        if (encoded.size > maxBytes) {
+            for (factor in SIZE_LADDER) {
+                val w = (current.width * factor).toInt().coerceAtLeast(16)
+                val h = (current.height * factor).toInt().coerceAtLeast(16)
+                val smaller = Bitmap.createScaledBitmap(current, w, h, true)
+                current = smaller
+                quality = 70
+                encoded = compress(current, png = false, quality) ?: continue
+                if (encoded.size <= maxBytes) break
+            }
+        }
+        val outType = if (png) "image/png" else "image/jpeg"
+        val encodedBase64 = Base64.getEncoder().encodeToString(encoded)
         logImageScale(
             "kair.bitmap branch=scaled bounds=${bounds.outWidth}x${bounds.outHeight} exif=$orientation " +
-                "target=${target.width}x${target.height} sampled=${decoded.width}x${decoded.height} " +
-                "out=${scaled.width}x${scaled.height} type=${if (lossless) "image/png" else "image/jpeg"} " +
-                "b64=${base64.length}->${encoded.length} in=$mediaType",
+                "target=${target?.let { "${it.width}x${it.height}" } ?: "none"} sampled=${decoded.width}x${decoded.height} " +
+                "out=${current.width}x${current.height} type=$outType q=$quality " +
+                "bytes=${bytes.size}->${encoded.size}/$maxBytes " +
+                "b64=${base64.length}->${encodedBase64.length} in=$mediaType",
         )
-        return ImageDownscaler.Scaled(
-            base64 = encoded,
-            mediaType = if (lossless) "image/png" else "image/jpeg",
-        )
+        return ImageDownscaler.Scaled(base64 = encodedBase64, mediaType = outType)
+    }
+
+    /** 位图 → 字节；编码失败返回 null（由调用方换下一级或报落点）。 */
+    private fun compress(bitmap: Bitmap, png: Boolean, quality: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val format = if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+        return if (bitmap.compress(format, quality, out)) out.toByteArray() else null
     }
 
     /** 缩放器「不动字节」的三条落点，各自留一行；返回 null 让内核按原图继续落库。 */

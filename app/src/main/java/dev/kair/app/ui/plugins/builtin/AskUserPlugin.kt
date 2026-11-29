@@ -12,11 +12,12 @@ import dev.kair.app.core.tools.ToolException
 import dev.kair.app.core.tools.ToolResult
 import dev.kair.app.core.tools.arrayProp
 import dev.kair.app.core.tools.props
-import dev.kair.app.core.tools.reqStr
 import dev.kair.app.core.tools.schemaOf
+import dev.kair.app.core.tools.str
 import dev.kair.app.core.tools.strProp
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -34,6 +35,10 @@ data class AskUserRequest(
     val ownerSessionId: String? = null,
     /** 发起者标签（子智能体名）；主会话为 null。 */
     val originLabel: String? = null,
+    /** 多问时的序号（从 1 开始）；单问恒为 1。 */
+    val index: Int = 1,
+    /** 本次调用的问题总数；单问恒为 1。 */
+    val total: Int = 1,
 )
 
 /**
@@ -71,6 +76,9 @@ class AskUserGate(
     /** 当前待答的提问，按**展示会话 id** 索引；空表示无。 */
     val pending: StateFlow<Map<String, AskUserRequest>> = gate.pending
 
+    /** 当前等待的截止时刻（epoch millis），按展示会话 id 索引；UI 据此显示真实倒计时。 */
+    val deadlines: StateFlow<Map<String, Long>> = gate.deadlines
+
     /** 超时秒数（UI 提示用）；0 表示不限时。 */
     val timeoutSeconds: Long get() = gate.timeoutSeconds
 
@@ -92,9 +100,60 @@ class AskUserGate(
     fun endSession(sessionId: String) = gate.endSession(sessionId)
 
     companion object {
-        /** 默认 3 分钟，与审批闸门一致。 */
-        const val DEFAULT_TIMEOUT_MILLIS = 180_000L
+        /** 默认 15 分钟：提问往往需要用户查资料 / 想清楚，3 分钟太紧。 */
+        const val DEFAULT_TIMEOUT_MILLIS = 900_000L
     }
+}
+
+/** 一条问题及其可选项；多问时按顺序逐条弹卡。 */
+internal data class AskUserQuestion(val question: String, val options: List<String>)
+
+/** `ask_user` 解析后的入参：1~[AskUserTool.MAX_QUESTIONS] 条问题。 */
+internal data class AskUserArgs(val questions: List<AskUserQuestion>)
+
+/**
+ * 读取 `ask_user` 参数。标准形状是
+ * `{"questions":[{"question":"...","options":["..."]}, ...]}`（1~4 问）；
+ * 旧形状 `{"question":"...","options":["..."]}` 与真机实测部分模型（qwen 系列）
+ * 照另一套提问工具发来的选项对象（`{"item":"...","recommended":true}`）都继续兼容。
+ *
+ * 这里做**保守还原**：`questions` 可以是数组，也可以是单对象 / 单字符串；问题为空的条目跳过，
+ * 选项接受字符串或带 `item` / `label` / `text` / `title` / `value` 的对象，认不出的项也跳过。
+ * 输入来自模型，属于系统边界；不做猜测式补全，也不改变工具对外的 schema 形状。
+ */
+internal fun parseAskUserArgs(args: JsonObject): AskUserArgs {
+    val raw = args["questions"]
+    val questions = when (raw) {
+        is JsonArray -> raw.mapNotNull(::toQuestion)
+        null -> listOfNotNull(toQuestion(args))
+        // 模型偶尔把 questions 发成单个对象 / 单个字符串：当作一问。
+        else -> listOfNotNull(toQuestion(raw))
+    }.take(AskUserTool.MAX_QUESTIONS)
+    return AskUserArgs(questions)
+}
+
+/** 一条问题：对象形状读 `question` / `options`，纯字符串只当问题正文。 */
+private fun toQuestion(element: JsonElement): AskUserQuestion? = when (element) {
+    is JsonObject -> element.str("question")?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { AskUserQuestion(it, readOptions(element["options"])) }
+    is JsonPrimitive -> element.takeIf { it !is JsonNull }?.content?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?.let { AskUserQuestion(it, emptyList()) }
+    else -> null
+}
+
+private fun readOptions(element: JsonElement?): List<String> =
+    (element as? JsonArray)?.mapNotNull(::optionText)?.take(AskUserTool.MAX_OPTIONS).orEmpty()
+
+private val OPTION_KEYS = listOf("item", "label", "text", "title", "value")
+
+private fun optionText(el: JsonElement): String? = when (el) {
+    is JsonObject -> OPTION_KEYS.firstNotNullOfOrNull { key ->
+        el.str(key)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+    is JsonPrimitive -> el.takeIf { it !is JsonNull }?.content?.trim()?.takeIf { it.isNotEmpty() }
+    else -> null
 }
 
 /**
@@ -116,64 +175,108 @@ class AskUserTool(
     override val isParallelSafe = true
     override val promptGuidelines = listOf(
         "Use ask_user only when the answer is the user's call (choice, preference, missing context) — not for facts you can look up.",
-        "One question per call; the call blocks until the user answers, so do not pair it with other work.",
+        "Ask up to 4 questions in one call; the app shows them one at a time and the call blocks until all are answered, so do not pair it with other work.",
+        "Keep each question independent — a later question cannot depend on an earlier answer (all are collected before you see any).",
+        // U118：界面把第一项标成「推荐」（字符串在 strings.xml），模型只需把推荐项排到第一位。
+        "Put your recommended option first per question (the app marks it); if you truly have no preference, " +
+            "make the first option a neutral catch-all instead of pretending to recommend one. " +
+            "Never write the marker yourself.",
     )
     override val description =
-        "Ask the user a question and wait for their answer. The call blocks until they respond. " +
-            "Provide 2-6 short options to offer a choice, or omit options to request free-form input. " +
-            "Returns the user's answer as plain text. If the user skips, returns an error result — " +
+        "Ask the user 1-4 questions and wait for their answers. The call blocks until they respond. " +
+            "Provide 2-6 short options per question to offer a choice, or omit options to request free-form input. " +
+            "Returns the answers: plain text for one question, or one `Q:` / `A:` block per question. " +
+            "If the user skips any question, the remaining ones are dropped and the call returns an error — " +
             "continue with your best judgment instead of asking again."
     override val parameters = schemaOf(
         props(
-            "question" to strProp("The question to ask, written in the user's language"),
-            "options" to arrayProp(strProp("One answer option"), "Answer options to offer; omit for free-form input."),
+            "questions" to arrayProp(
+                schemaOf(
+                    props(
+                        "question" to strProp("The question to ask, written in the user's language"),
+                        "options" to arrayProp(
+                            strProp("One answer option; put your recommended choice first"),
+                            "Answer options to offer; omit for free-form input.",
+                        ),
+                    ),
+                    "question",
+                ),
+                "1-4 questions to ask, shown in order.",
+            ),
         ),
-        "question",
+        "questions",
     )
 
     override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
-        val question = args.reqStr("question").trim()
-        if (question.isEmpty()) throw ToolException("Missing required parameter: question")
-        val options = (args["options"] as? JsonArray)
-            ?.mapNotNull { el ->
-                (el as? JsonPrimitive)
-                    ?.takeIf { it !is JsonNull }
-                    ?.content?.trim()?.takeIf { it.isNotEmpty() }
-            }
-            // 输入来自模型：封顶防止异常参数把面板撑爆。
-            .orEmpty()
-            .take(MAX_OPTIONS)
+        val questions = parseAskUserArgs(args).questions
+        if (questions.isEmpty()) {
+            throw ToolException(
+                "Missing required parameter: questions. Send between 1 and ${MAX_QUESTIONS} questions as " +
+                    "{\"questions\": [{\"question\": \"...\", \"options\": [\"...\"]}]}.",
+            )
+        }
 
         // 子智能体提问：挂到顶层父会话，否则父会话按自己的 id 过滤时看不到面板，
         // 子智能体只能等超时。
         val subagent = ctx.sessionId?.let { container?.subagents?.info(it) }
         val owner = subagent?.let { container?.subagents?.rootSessionOf(it.id) ?: container?.activeSessionId }
-        val answer = gate.ask(
-            AskUserRequest(
-                id = newId(),
-                question = question,
-                options = options,
-                sessionId = ctx.sessionId,
-                ownerSessionId = owner,
-                originLabel = subagent?.name,
-            ),
-        )
-        return if (answer.isNullOrBlank()) {
-            ToolResult(
-                "The user did not answer (skipped or timed out). Do not ask again; " +
-                    "proceed with your best judgment.",
-                isError = true,
+        val answers = mutableListOf<String>()
+        questions.forEachIndexed { i, q ->
+            val answer = gate.ask(
+                AskUserRequest(
+                    id = newId(),
+                    question = q.question,
+                    options = q.options,
+                    sessionId = ctx.sessionId,
+                    ownerSessionId = owner,
+                    originLabel = subagent?.name,
+                    index = i + 1,
+                    total = questions.size,
+                ),
             )
-        } else {
-            ToolResult(answer)
+            if (answer.isNullOrBlank()) {
+                // 任一问被跳过：不继续问剩下的（用户已经表示不想答），把已有的答案一并交代清楚。
+                return ToolResult(
+                    buildString {
+                        if (answers.isNotEmpty()) {
+                            append("The user answered earlier questions: ")
+                            append(formatAskAnswers(questions.take(answers.size), answers))
+                            append("\n\n")
+                        }
+                        append(
+                            "The user did not answer question ${i + 1} of ${questions.size} " +
+                                "(skipped or timed out). The remaining questions were not asked. " +
+                                "Do not ask again; proceed with your best judgment.",
+                        )
+                    },
+                    isError = true,
+                )
+            }
+            answers += answer
         }
+        return ToolResult(formatAskAnswers(questions, answers))
     }
 
     companion object {
         /** 一次提问最多给出的选项数；模型输入是系统边界，这里封顶。 */
         const val MAX_OPTIONS = 10
+
+        /** 一次调用最多问几问：再多就不是「一个决定」而是一张问卷了。 */
+        const val MAX_QUESTIONS = 4
     }
 }
+
+/**
+ * 把已作答的问题拼成回灌给模型的文本：单问保持纯文本（兼容旧行为），
+ * 多问按 `Q:` / `A:` 分行，避免模型分不清哪个答案属于哪个问题。
+ */
+internal fun formatAskAnswers(questions: List<AskUserQuestion>, answers: List<String>): String =
+    if (questions.size == 1) {
+        answers.singleOrNull().orEmpty()
+    } else {
+        questions.mapIndexed { i, q -> "Q: ${q.question}\nA: ${answers.getOrNull(i).orEmpty()}" }
+            .joinToString("\n\n")
+    }
 
 /**
  * 提问插件：贡献 `ask_user` 工具。闸门实例挂在宿主上（[AppContainer.askUserGate]），

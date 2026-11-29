@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.QuestionAnswer
@@ -36,6 +35,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,13 +47,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.kair.app.R
 import dev.kair.app.core.agent.ApprovalDecision
 import dev.kair.app.core.agent.ApprovalRequest
 import dev.kair.app.ui.plugins.builtin.AskUserRequest
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -238,20 +238,49 @@ internal fun askCardMaxHeight(available: Dp): Dp =
         (available - AskCardComposerReserve).coerceIn(0.dp, AskCardMaxHeightCap)
     }
 
+/** 距截止时刻还有多少整秒（不小于 0）；用闸门的 deadline 算，卡片不自己猜起点。 */
+internal fun remainingSecondsOf(deadlineMillis: Long, nowMillis: Long = System.currentTimeMillis()): Long =
+    ((deadlineMillis - nowMillis) / 1000).coerceAtLeast(0)
+
+/** 倒计时文本：`14:59` / `0:05`。 */
+internal fun formatAskCountdown(totalSeconds: Long): String {
+    val s = totalSeconds.coerceAtLeast(0)
+    return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
+}
+
 /**
  * 提问卡片：`ask_user` 的选择 / 输入面板。有选项时点一下即回答；也可自由输入后
  * 发送，或跳过（回给模型一条错误结果，让它自行判断而不是反复追问）。
+ *
+ * 多问时按顺序逐条展示同一张卡：[AskUserRequest.index] / [AskUserRequest.total]
+ * 在标题行右侧显示「第 i / N 问」。
+ *
+ * [deadlineMillis] 是闸门给出的**真实截止时刻**（epoch millis）；卡片每秒按
+ * `deadline - now` 重算并显示倒计时，转屏 / 重组都不会重置，也不会与闸门超时不一致。
  */
 @Composable
 internal fun AskUserCard(
     req: AskUserRequest,
-    timeoutSeconds: Long = 0,
+    deadlineMillis: Long? = null,
     onAnswer: (String?) -> Unit,
 ) {
     // 按提问 id 重建输入内容：上一条回答完、下一条进来时不清空旧文字。
     var text by remember(req.id) { mutableStateOf("") }
     // 正文滚动位置同样按提问重建：新问题总是从顶部开始读。
     val bodyScroll = remember(req.id) { ScrollState(0) }
+    // 倒计时按闸门截止时刻算：每秒 tick 一次，转屏重建后从同一个 deadline 继续。
+    var remainingSeconds by remember(req.id, deadlineMillis) {
+        mutableStateOf(deadlineMillis?.let { remainingSecondsOf(it) })
+    }
+    LaunchedEffect(req.id, deadlineMillis) {
+        if (deadlineMillis == null) return@LaunchedEffect
+        while (true) {
+            val left = remainingSecondsOf(deadlineMillis)
+            remainingSeconds = left
+            if (left <= 0L) break
+            delay(1_000)
+        }
+    }
     BoxWithConstraints {
         // 提问正文由模型生成，长度不可控（实测能写满整屏）。整卡先按预算限高，
         // 正文再把「页脚之外」的高度吃满；超出部分在卡片内滚动 —— 标题、输入框、
@@ -286,6 +315,15 @@ internal fun AskUserCard(
                             .weight(1f)
                             .padding(start = 9.dp),
                     )
+                    // 多问进度：让用户知道还有几问，避免以为是同一张卡反复出现。
+                    if (req.total > 1) {
+                        Text(
+                            stringResource(R.string.ask_progress, req.index, req.total),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                    }
                     TextButton(
                         onClick = { onAnswer(null) },
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -313,7 +351,7 @@ internal fun AskUserCard(
                     Text(req.question, style = MaterialTheme.typography.bodyMedium)
                     if (req.options.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            req.options.forEach { option ->
+                            req.options.forEachIndexed { index, option ->
                                 Surface(
                                     onClick = { onAnswer(option) },
                                     modifier = Modifier.fillMaxWidth(),
@@ -326,18 +364,28 @@ internal fun AskUserCard(
                                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
+                                        // U118：第一项就是模型的推荐项；徽标由界面统一渲染，
+                                        // 不让模型在文本里再写一份（推荐），避免双份标注。
+                                        if (index == 0) {
+                                            Text(
+                                                stringResource(R.string.ask_recommended),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .padding(end = 6.dp)
+                                                    .clip(MaterialTheme.shapes.small)
+                                                    .background(
+                                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                                    )
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                        // U118：选项**不截断**——原先 maxLines=2 + 省略号会让用户
+                                        // 看不到完整内容就回答；卡片已有「限高 + 正文区内滚动」，变长不会撑爆。
                                         Text(
                                             option,
                                             style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f),
-                                        )
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(18.dp),
                                         )
                                     }
                                 }
@@ -378,9 +426,9 @@ internal fun AskUserCard(
                         Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.ask_send))
                     }
                 }
-                if (timeoutSeconds > 0) {
+                remainingSeconds?.let { seconds ->
                     Text(
-                        stringResource(R.string.ask_timeout_hint, timeoutSeconds),
+                        stringResource(R.string.ask_timeout_countdown, formatAskCountdown(seconds)),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

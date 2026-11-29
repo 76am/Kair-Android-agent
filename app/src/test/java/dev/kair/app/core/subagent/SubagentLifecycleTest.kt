@@ -33,6 +33,9 @@ class SubagentLifecycleTest {
         val manager = SubagentManager(
             createSession = { _, _, _, _, _ -> error("构造失败") },
             workspaceOf = { workspace() },
+            scope = this,
+            isOpenSession = { true },
+            deliver = { _, _, _ -> },
         )
 
         val result = runCatching { manager.spawnAndWait("parent", "p", "n", null) }
@@ -50,6 +53,9 @@ class SubagentLifecycleTest {
         val manager = SubagentManager(
             createSession = { _, _, _, _, _ -> error("构造失败") },
             workspaceOf = { workspace() },
+            scope = this,
+            isOpenSession = { true },
+            deliver = { _, _, _ -> },
         )
 
         repeat(SubagentManager.MAX_HISTORY + 10) {
@@ -96,6 +102,9 @@ class SubagentLifecycleTest {
                 session(id, ws)
             },
             workspaceOf = { workspace() },
+            scope = this,
+            isOpenSession = { true },
+            deliver = { _, _, _ -> },
         )
 
         manager.spawnAndWait("parent", "p", "outer", null)

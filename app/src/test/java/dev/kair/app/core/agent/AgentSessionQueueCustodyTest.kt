@@ -36,7 +36,7 @@ class AgentSessionQueueCustodyTest {
         private val first = AtomicBoolean(true)
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
-        val scaler = ImageDownscaler.Scaler { _, _, _ ->
+        val scaler = ImageDownscaler.Scaler { _, _, _, _ ->
             if (first.compareAndSet(true, false)) {
                 entered.countDown()
                 release.await(10, TimeUnit.SECONDS)

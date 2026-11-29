@@ -38,6 +38,9 @@ class SubagentTest {
                 session(id, ws).also { created = it }
             },
             workspaceOf = { workspace },
+            scope = this,
+            isOpenSession = { true },
+            deliver = { _, _, _ -> },
         )
 
         val result = manager.spawnAndWait(parentId = "parent", prompt = "do work", name = "t", timeoutMillis = null)
@@ -60,6 +63,9 @@ class SubagentTest {
         val manager = SubagentManager(
             createSession = { id, ws, _, _, _ -> session(id, ws).also { created = it } },
             workspaceOf = { workspace },
+            scope = this,
+            isOpenSession = { true },
+            deliver = { _, _, _ -> },
         )
 
         val result = manager.spawnAndWait(parentId = "parent", prompt = "do work", name = "t", timeoutMillis = null)
@@ -83,6 +89,9 @@ class SubagentTest {
                 error("解析不到工作区时不得创建会话")
             },
             workspaceOf = { null },
+            scope = this,
+            isOpenSession = { true },
+            deliver = { _, _, _ -> },
         )
 
         val result = manager.spawnAndWait(
@@ -117,6 +126,9 @@ class SubagentTest {
             },
             workspaceOf = { workspace },
             browserLockWaitMillis = 100,
+            scope = this,
+            isOpenSession = { true },
+            deliver = { _, _, _ -> },
         )
 
         val first = async(Dispatchers.Default) {

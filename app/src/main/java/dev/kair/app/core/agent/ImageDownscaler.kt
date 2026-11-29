@@ -30,18 +30,28 @@ object ImageDownscaler {
     data class Scaled(val base64: String, val mediaType: String)
 
     /**
-     * 位图缩放能力：把内联 base64 等比缩到 [maxPixels] 以内并重编码；
+     * 位图缩放能力：把内联 base64 缩到 [maxPixels] 像素与 [maxBytes] 字节两个上限以内并重编码
+     * （[maxPixels] 为 null = 该端点没声明像素上限，只按字节管）；
      * 无需缩放、解码失败或平台不支持时返回 `null`（= 按原图落库，不静默丢图）。
      */
     fun interface Scaler {
-        fun scale(base64: String, mediaType: String, maxPixels: Long): Scaled?
+        fun scale(base64: String, mediaType: String, maxPixels: Long?, maxBytes: Long): Scaled?
     }
+
+    /**
+     * 单张图入库的**字节**上限（U123）。
+     *
+     * 为什么像素上限不够：真机那 5 张截图是 1600×1200 = 1.92M 像素，远低于端点 5.24M 像素
+     * 上限，于是「像素合规」的 PNG 一张 5.76MB 原样入库；五张一起回灌就是 36M 字符的
+     * base64，直接把请求体顶爆堆。像素管的是模型看得清不清楚，字节管的才是这条请求发不发得出去。
+     */
+    const val MAX_STORED_IMAGE_BYTES = 1_250_000L
 
     /**
      * 不缩放。只给单测用；生产必须由宿主注入位图实现，
      * 漏接会由 `ImageScalingGuardTest` 的接线断言跑红（不是靠这里兜住）。
      */
-    val None: Scaler = Scaler { _, _, _ -> null }
+    val None: Scaler = Scaler { _, _, _, _ -> null }
 
     /**
      * 缩放决策日志的默认落点（什么都不做）。宿主把它接到 logcat，见 `AppContainer` 的
@@ -114,10 +124,16 @@ object ImageDownscaler {
         // 缩放能力由外部注入，可能抛（坏 base64 / 内存不足）：**降级为原图的落点只有这一处**，
         // 保证「缩放失败不丢图、不阻断发送」这条不变量由内核自己守住。
         var scaleFailure: Throwable? = null
-        val scaled = maxPixels?.takeIf { it > 0 }?.let { cap ->
-            runCatching { scaler.scale(base64, image.mediaType, cap) }
-                .onFailure { scaleFailure = it }
-                .getOrNull()
+        // 字节上限由内核自己判（base64 长度换算即可，不必解码）：像素上限是端点能力、可缺省，
+        // 字节上限是内核底线、恒存在。两者都不越界就完全不碰缩放器，小图路径逐字节不变。
+        val overBytes = base64.length.toLong() * 3 / 4 > MAX_STORED_IMAGE_BYTES
+        val scaled = when {
+            maxPixels == null || maxPixels <= 0L ->
+                if (overBytes) runCatching { scaler.scale(base64, image.mediaType, null, MAX_STORED_IMAGE_BYTES) }
+                    .onFailure { scaleFailure = it }.getOrNull() else null
+
+            else -> runCatching { scaler.scale(base64, image.mediaType, maxPixels, MAX_STORED_IMAGE_BYTES) }
+                .onFailure { scaleFailure = it }.getOrNull()
         }
         val storedBase64 = scaled?.base64 ?: base64
         val storedType = scaled?.mediaType ?: image.mediaType
@@ -164,6 +180,7 @@ object ImageDownscaler {
         // baseUrl 不含密钥（key 走独立字段），整条打出来才能看出「自定义条目指的是哪个端点」。
         append(" url=").append(config.baseUrl)
         append(" cap=").append(maxPixels?.toString() ?: "none")
+        append(" bcap=").append(MAX_STORED_IMAGE_BYTES)
         append(" b64=").append(base64.length)
         append(" in=").append(mediaType)
         append(" stored=")

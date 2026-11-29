@@ -8,18 +8,18 @@ import org.junit.Test
  * 悬浮小窗的页面区尺寸必须跟真实设备视口一致：竖屏 ≈ 9:19.5、横屏 ≈ 19.5:9。
  * 之前固定 1.4 的兜底会把网页压成平板 / 桌面视口，这条用例把比例钉住。
  *
- * 2026-11-25：宽度比例由 0.60 收到 0.30（整体缩小一半），下面第一条把新宽度钉死；
- * 下限只准兜底，不允许把比例拉变形。
+ * 2026-11-25：宽度比例由 0.60 收到 0.30（整体缩小一半）；2026-11-29（U121）放大到 0.40，
+ * 下面第一条与 16:9 那条把新宽度 432 钉死；下限只准兜底，不允许把比例拉变形。
  */
 class BrowserWindowSizeTest {
 
     private fun ratio(w: Int, h: Int): Float = h.toFloat() / w
 
     @Test
-    fun `portrait phone keeps the screen ratio at half the old width`() {
+    fun `portrait phone keeps the screen ratio at 40 percent width`() {
         val (w, h) = browserWindowSizePx(1080, 2400, minWidthPx = 160, minHeightPx = 220)
-        assertEquals("屏宽 30%：旧实现 648 的一半", 324, w)
-        assertEquals(720, h)
+        assertEquals("屏宽 40%（U121 由 30% 放大）", 432, w)
+        assertEquals(960, h)
         assertEquals(2.22f, ratio(w, h), 0.02f)
     }
 
@@ -32,7 +32,7 @@ class BrowserWindowSizeTest {
     @Test
     fun `sixteen by nine phone keeps its own ratio`() {
         val (w, h) = browserWindowSizePx(1080, 1920, minWidthPx = 160, minHeightPx = 220)
-        assertEquals(324, w)
+        assertEquals(432, w)
         assertEquals(1.78f, ratio(w, h), 0.02f)
     }
 

@@ -19,23 +19,17 @@ import dev.kair.app.core.browser.BrowserPanelState
 /** 顶栏高度：Agent / 接管两种模式保持一致，切模式不改变页面视口。 */
 internal const val TOP_BAR_HEIGHT_DP = 32
 
-/** 贴边半隐时露出的把手宽度。 */
-internal const val EDGE_HANDLE_WIDTH_DP = 26
-
-/** 贴边把手高度。 */
-private const val EDGE_HANDLE_HEIGHT_DP = 64
-
 /**
- * 常驻小窗的视图装配：顶栏 + 页面容器 + 挡板 + 贴边把手。
+ * 常驻小窗的视图装配：顶栏 + 页面容器 + 挡板。
  *
  * 只负责「长什么样」与控件回调，窗口位置、类型、显隐由 [BrowserWindowHost] 管。
  * 顶栏在页面**之外**（纵向排列），截图按 WebView 位置裁 rect 时不会把顶栏截进画面。
+ * 不再有「贴边半隐 + 把手」：贴边后点把手无响应，而且半隐状态会让截图拿不到完整窗口。
  */
 internal class BrowserWindowChrome(
     private val context: Context,
     onTouchBar: (View, MotionEvent) -> Boolean,
     onClose: () -> Unit,
-    onExpand: () -> Unit,
     onSubmitUrl: () -> Unit,
 ) {
 
@@ -44,7 +38,6 @@ internal class BrowserWindowChrome(
     val pageArea: FrameLayout
     val pageFrame: FrameLayout = FrameLayout(context)
     val blocker: View
-    val edgeHandle: FrameLayout
     val root: FrameLayout
 
     private val bar: LinearLayout
@@ -113,24 +106,6 @@ internal class BrowserWindowChrome(
             ),
         )
 
-        edgeHandle = FrameLayout(context).apply {
-            background = rounded(Color.argb(0xF0, 0x1E, 0x1E, 0x22), dp(12))
-            visibility = View.GONE
-            setOnClickListener { onExpand() }
-            addView(
-                TextView(context).apply {
-                    text = "‹"
-                    setTextColor(Color.WHITE)
-                    textSize = 13f
-                    gravity = Gravity.CENTER
-                },
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                ),
-            )
-        }
-
         val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         column.addView(
             bar,
@@ -147,14 +122,6 @@ internal class BrowserWindowChrome(
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
-            ),
-        )
-        root.addView(
-            edgeHandle,
-            FrameLayout.LayoutParams(
-                dp(EDGE_HANDLE_WIDTH_DP),
-                dp(EDGE_HANDLE_HEIGHT_DP),
-                Gravity.CENTER_VERTICAL or Gravity.END,
             ),
         )
     }
@@ -181,19 +148,6 @@ internal class BrowserWindowChrome(
             ViewGroup.LayoutParams.MATCH_PARENT,
             height,
         )
-    }
-
-    /** 贴边：toRight 时窗口在右边缘，可见的是窗口左侧，把手放左边。 */
-    fun showEdgeHandle(toRight: Boolean) {
-        edgeHandle.visibility = View.VISIBLE
-        val params = edgeHandle.layoutParams as FrameLayout.LayoutParams
-        params.gravity = Gravity.CENTER_VERTICAL or (if (toRight) Gravity.START else Gravity.END)
-        edgeHandle.layoutParams = params
-        (edgeHandle.getChildAt(0) as? TextView)?.text = if (toRight) "‹" else "›"
-    }
-
-    fun hideEdgeHandle() {
-        edgeHandle.visibility = View.GONE
     }
 
     fun urlText(): String = urlInput.text?.toString()?.trim().orEmpty()

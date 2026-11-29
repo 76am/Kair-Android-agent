@@ -45,7 +45,7 @@ private const val RENDER_FRAME_TIMEOUT_MS = 600L
 /**
  * 截图前等到「窗口真的画过一帧」。调用方保证在主线程。
  *
- * 固定毫秒不够：窗口刚显示、贴边滑回、WebView 刚搬进窗口时，渲染器这一帧可能还没
+ * 固定毫秒不够：窗口刚显示、WebView 刚搬进窗口时，渲染器这一帧可能还没
  * 提交，`PixelCopy` 会拷到上一帧（整片黑或只有 DOM）。
  * 这里按真实信号等：视图 post（布局完成）→ 窗口遍历中的一次 draw →
  * 下一帧的 Choreographer 回调（确保刚 draw 的内容已经 present）。
@@ -104,8 +104,12 @@ private suspend fun awaitWindowDraw(window: Window): Unit = suspendCancellableCo
  * （`ImageScalingGuardTest`）。
  */
 internal suspend fun captureViewportPng(view: WebView, frame: CaptureFrame): BrowserScreenshot {
-    val width = view.width
-    val height = view.height
+    // WebView 自己按**原屏尺寸**布局（U119），在屏上的大小是它的外层缩放容器。
+    // 裁切范围与「是否完整」都按容器算：按 view 拿会向窗口要它装不下的区域，
+    // 而且完整度会永远为 false（截图本身仍是窗口里那张缩小整页图）。
+    val anchor: View = view.parent as? View ?: view
+    val width = anchor.width
+    val height = anchor.height
     if (width <= 0 || height <= 0) {
         throw BrowserActionException(
             "The browser view has no size yet. Open the browser window once, then retry.",
@@ -126,8 +130,8 @@ internal suspend fun captureViewportPng(view: WebView, frame: CaptureFrame): Bro
         )
     }
     val location = IntArray(2)
-    view.getLocationInWindow(location)
-    // 贴边窗口在抓帧前已被滑回完整可见；这里仍按窗口边界裁一次，防止布局竞态。
+    anchor.getLocationInWindow(location)
+    // 窗口常驻且总是完整可见；这里仍按窗口边界裁一次，防止布局竞态。
     val visibleWidth = minOf(width, window.decorView.width - location[0])
     val visibleHeight = minOf(height, window.decorView.height - location[1])
     if (visibleWidth <= 0 || visibleHeight <= 0) {
@@ -146,7 +150,7 @@ internal suspend fun captureViewportPng(view: WebView, frame: CaptureFrame): Bro
     val png = copyFramesPng(window, rect, bitmap)
     bitmap.recycle()
     if (png == null) {
-        // 通常是窗口还没完成合成（刚建窗 / 刚滑回）或系统隐藏了悬浮窗。
+        // 通常是窗口还没完成合成（刚建窗）或系统隐藏了悬浮窗。
         throw BrowserActionException(
             "The browser window's frame could not be read after retrying for 2 seconds. " +
                 "The system may be hiding the floating window or the page is not composited yet. " +

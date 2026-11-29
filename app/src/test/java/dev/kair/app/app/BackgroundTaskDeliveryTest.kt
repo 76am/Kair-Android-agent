@@ -3,6 +3,7 @@ package dev.kair.app.app
 import dev.kair.app.core.model.ChatMessage
 import dev.kair.app.core.model.Part
 import dev.kair.app.core.model.Role
+import dev.kair.app.core.subagent.subagentNoteMarker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -101,6 +102,22 @@ class BackgroundTaskDeliveryTest {
         assertTrue("投出去被弄丢后应补投", ok)
         assertEquals(2, sink.sent.size)
         assertTrue(hasNote(sink.messages.value, emptyList(), "t1"))
+    }
+
+    @Test
+    fun `a subagent note is not mistaken for a background task note`() = runBlocking {
+        // 两类通知共用一条投递通道，判重头部必须区分：否则同 id 的后台任务通知会被当成
+        // 「已送达」静默吞掉（与 `[background task <id>:` 用子串判重的旧 bug 同源）。
+        val sink = FakeSink()
+        sink.messages.value = listOf(note("[subagent t1: finished]"))
+        val ok = deliverNoteWithMarker({ sink }, subagentNoteMarker("t1"), "[subagent t1: finished]")
+        assertTrue(ok)
+        assertTrue("同 id 的子智能体通知已在历史里，不得重复追加", sink.sent.isEmpty())
+        assertFalse(
+            "子智能体通知不能算作后台任务已送达",
+            hasNote(sink.messages.value, emptyList(), "t1"),
+        )
+        assertTrue(hasNoteMarked(sink.messages.value, emptyList(), subagentNoteMarker("t1")))
     }
 
     @Test

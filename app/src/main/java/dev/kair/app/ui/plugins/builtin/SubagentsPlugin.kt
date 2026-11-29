@@ -213,6 +213,9 @@ private fun SubagentDetail(
     val waiting = pendingApproval.values.firstOrNull { it.sessionId == agent.id }
     val pendingAsk by container.askUserGate.pending.collectAsState()
     val waitingAsk = pendingAsk.values.firstOrNull { it.sessionId == agent.id }
+    // 提问卡片吃的是**截止时刻**（epoch millis），不是秒数：闸门按展示会话存 deadline
+    // （子智能体提问时是顶层父会话），键取 ownerSessionId，取不到就不显示倒计时。
+    val askDeadlines by container.askUserGate.deadlines.collectAsState()
 
     val context = LocalContext.current
     val clipboard = remember {
@@ -256,7 +259,7 @@ private fun SubagentDetail(
         }
 
         waitingAsk?.let { req ->
-            AskUserCard(req, container.askUserGate.timeoutSeconds) { answer ->
+            AskUserCard(req, askDeadlines[req.ownerSessionId ?: req.sessionId]) { answer ->
                 container.askUserGate.resolve(req.id, answer)
             }
         }

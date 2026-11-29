@@ -79,7 +79,7 @@ class ImageDownscalerTest {
                 Part.Image(base64 = tinyPng, mediaType = "image/png"),
                 config(transport.id),
                 store,
-                scaler = { _, _, _ -> error("坏 base64 / 内存不足一类平台失败") },
+                scaler = { _, _, _, _ -> error("坏 base64 / 内存不足一类平台失败") },
             ) as Part.Image
             assertNotNull("缩放失败也必须落库", stored.ref)
             assertEquals("降级后存的必须是原图字节", tinyPng, store.read(stored.ref!!))
@@ -103,7 +103,7 @@ class ImageDownscalerTest {
                 message,
                 configProvider = { configsRead++; config("none") },
                 attachments = store,
-                scaler = { _, _, _ -> called++; null },
+                scaler = { _, _, _, _ -> called++; null },
             )
         }
         assertEquals("纯文字消息不该走缩放", 0, called)
@@ -129,7 +129,7 @@ class ImageDownscalerTest {
                     message,
                     configProvider = { config(transport.id) },
                     attachments = store,
-                    scaler = { _, _, _ ->
+                    scaler = { _, _, _, _ ->
                         calls++
                         ImageDownscaler.Scaled(Base64.getEncoder().encodeToString(byteArrayOf(9)), "image/jpeg")
                     },
@@ -157,7 +157,7 @@ class ImageDownscalerTest {
                 Part.Image(base64 = tinyPng, mediaType = "image/png"),
                 config(transport.id),
                 store,
-                scaler = { _, _, _ ->
+                scaler = { _, _, _, _ ->
                     calls++
                     ImageDownscaler.Scaled(Base64.getEncoder().encodeToString(byteArrayOf(1, 2, 3)), "image/jpeg")
                 },
@@ -188,7 +188,7 @@ class ImageDownscalerTest {
                 Part.Image(base64 = tinyPng, mediaType = "image/png"),
                 config(transport.id),
                 store,
-                scaler = { _, _, _ -> calls++; null },
+                scaler = { _, _, _, _ -> calls++; null },
             ) as Part.Image
             assertEquals("未声明上限时不应调用缩放器", 0, calls)
             assertNotNull("无上限也要照旧落盘", stored.ref)
@@ -206,7 +206,7 @@ class ImageDownscalerTest {
         val ref = store.put(tinyPng, "image/png")!!
         val refOnly = Part.Image(ref = ref, base64 = null)
         val text = Part.Text("hello")
-        val noScaler = ImageDownscaler.Scaler { _, _, _ -> error("不该被调用") }
+        val noScaler = ImageDownscaler.Scaler { _, _, _, _ -> error("不该被调用") }
         assertEquals(refOnly, ImageDownscaler.store(refOnly, config("none"), store, noScaler))
         assertEquals(text, ImageDownscaler.store(text, config("none"), store, noScaler))
     }
@@ -228,7 +228,7 @@ class ImageDownscalerTest {
                 Part.Image(base64 = tinyPng, mediaType = "image/png"),
                 config(transport.id),
                 store,
-                scaler = { _, _, _ -> null },
+                scaler = { _, _, _, _ -> null },
                 log = { lines += it },
             )
         } finally {
@@ -254,7 +254,7 @@ class ImageDownscalerTest {
                 Part.Image(base64 = tinyPng, mediaType = "image/png"),
                 config(transport.id),
                 store,
-                scaler = { _, _, _ -> throw OutOfMemoryError("Failed to allocate a 48318352 byte allocation") },
+                scaler = { _, _, _, _ -> throw OutOfMemoryError("Failed to allocate a 48318352 byte allocation") },
                 log = { lines += it },
             ) as Part.Image
             assertTrue("降级必须留痕并带上异常类型：\n${lines.single()}", lines.single().contains("branch=degraded"))
@@ -282,7 +282,7 @@ class ImageDownscalerTest {
                 config(transport.id),
                 store,
                 // 桩：输出换成合法的 1×1 PNG，验证日志读的是**落盘后**的尺寸而不是入参。
-                scaler = { _, _, _ -> ImageDownscaler.Scaled(tinyPng, "image/png") },
+                scaler = { _, _, _, _ -> ImageDownscaler.Scaled(tinyPng, "image/png") },
                 log = { lines += it },
             )
         } finally {
@@ -307,7 +307,7 @@ class ImageDownscalerTest {
                 Part.Image(base64 = tinyPng, mediaType = "image/png"),
                 config(transport.id),
                 store,
-                scaler = { _, _, _ -> null },
+                scaler = { _, _, _, _ -> null },
                 log = { lines += it },
             )
         } finally {
@@ -335,7 +335,7 @@ class ImageDownscalerTest {
                 Part.Image(base64 = tinyPng, mediaType = "image/png"),
                 config(transport.id),
                 store,
-                scaler = { _, _, _ -> null },
+                scaler = { _, _, _, _ -> null },
                 log = { lines += it },
             )
         } finally {
@@ -361,7 +361,7 @@ class ImageDownscalerTest {
                     textOnly,
                     configProvider = { config(transport.id) },
                     attachments = store,
-                    scaler = { _, _, _ -> null },
+                    scaler = { _, _, _, _ -> null },
                     log = { lines += it },
                 )
                 ImageDownscaler.attach(
@@ -371,7 +371,7 @@ class ImageDownscalerTest {
                     ),
                     configProvider = { config(transport.id) },
                     attachments = store,
-                    scaler = { _, _, _ -> null },
+                    scaler = { _, _, _, _ -> null },
                     log = { lines += it },
                 )
             }

@@ -4,6 +4,8 @@ import dev.kair.app.core.agent.AgentSession
 import dev.kair.app.core.agent.Diagnostics
 import dev.kair.app.core.storage.LocalStorage
 import dev.kair.app.core.subagent.SubagentManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -170,6 +172,9 @@ class PluginRuntimeBridgeTest {
     private fun subagents(): SubagentManager = SubagentManager(
         createSession = { _, _, _, _, _ -> error("探针不建子智能体会话") },
         workspaceOf = { null },
+        scope = CoroutineScope(SupervisorJob()),
+        isOpenSession = { true },
+        deliver = { _, _, _ -> },
     )
 
     private class ForkHit : RuntimeException()

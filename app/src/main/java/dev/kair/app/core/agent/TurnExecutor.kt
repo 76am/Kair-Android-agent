@@ -139,7 +139,7 @@ internal class TurnExecutor(private val host: Host) {
             // 悬空调用与非法工具参数（见 [HistorySanitizer.repairHistory]），请求期再把「引用式」图片
             // 水合回 base64。三者都只作用于请求副本，日志/内存不回写。
             messages = replayableHistory(
-                hydrateAttachments(HistorySanitizer.repairHistory(modelVisibleHistory(contextMessages))),
+                RequestProjections.project(host.attachments, host.diagnostics, modelVisibleHistory(contextMessages)),
                 settings.replayThinking,
             ),
             tools = inputs.tools.map { LlmToolSpec(it.name, it.description, it.parameters) },
@@ -420,31 +420,6 @@ internal class TurnExecutor(private val host: Host) {
         }
         return RequestOutcome(final, inputs)
     }
-
-    /**
-     * 请求期水合：把「引用式」图片按内容读回 base64，供传输层序列化。
-     *
-     * 只在装配出的**请求副本**上进行，不回写内存 / 日志（日志始终保持无本体的引用形态）。
-     * 内容寻址 → 同一引用永远水合出同一字节，故不破坏请求前缀的缓存稳定性。读不到本体
-     * （文件缺失）时保留引用式部件，由传输层跳过该图，不阻断本次请求。
-     */
-    private fun hydrateAttachments(messages: List<ChatMessage>): List<ChatMessage> =
-        messages.map { m ->
-            if (m.images.none { it.ref != null && it.base64.isNullOrBlank() }) {
-                m
-            } else {
-                m.copy(
-                    parts = m.parts.map { p ->
-                        val ref = (p as? Part.Image)?.ref
-                        if (p is Part.Image && ref != null && p.base64.isNullOrBlank()) {
-                            host.attachments.read(ref)?.let { p.copy(base64 = it) } ?: p
-                        } else {
-                            p
-                        }
-                    },
-                )
-            }
-        }
 
     private data class ToolCallAcc(
         val index: Int,

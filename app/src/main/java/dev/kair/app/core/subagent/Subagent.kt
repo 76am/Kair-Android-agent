@@ -5,74 +5,27 @@ import dev.kair.app.core.agent.SessionAbortedException
 import dev.kair.app.core.ai.RequestCapture
 import dev.kair.app.core.model.Role
 import dev.kair.app.core.model.newId
-import dev.kair.app.core.tools.Tool
-import dev.kair.app.core.tools.ToolCategory
-import dev.kair.app.core.tools.ToolContext
-import dev.kair.app.core.tools.ToolResult
-import dev.kair.app.core.tools.int
-import dev.kair.app.core.tools.numProp
-import dev.kair.app.core.tools.props
-import dev.kair.app.core.tools.reqStr
-import dev.kair.app.core.tools.schemaOf
-import dev.kair.app.core.tools.str
-import dev.kair.app.core.tools.strProp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
-
-/** Tracked status of a spawned subagent session, mirroring pi-web's session tracking. */
-@Serializable
-data class SubagentInfo(
-    val id: String,
-    val parentId: String?,
-    val name: String,
-    val prompt: String,
-    /** "working" | "idle" | "error" */
-    val status: String,
-    val startedAt: Long,
-    val updatedAt: Long,
-    val error: String? = null,
-)
-
-/**
- * 子智能体类型：
- * - [CODING] 继承父会话**全部**工具，可读写文件、跑命令（默认，保持既有行为）；
- * - [SEARCH] 只保留**只读**工具（read / ls / grep / find 等），适合检索定位而不改动任何东西；
- * - [BROWSER] 只保留 `browser_*` 与 read / read_image，用于驱动会话内浏览器。浏览器是
- *   进程级单例（一个 WebView），所以同类型子智能体在**全局**串行：跨父会话排队，等太久
- *   明确失败，见 [SubagentManager.spawnAndWait]。
- */
-enum class SubagentType {
-    CODING,
-    SEARCH,
-    BROWSER;
-
-    companion object {
-        /** 解析 `subagent` 工具传入的 `type`（大小写不敏感）；未知 / 缺省一律回退 [CODING]。 */
-        fun from(value: String?): SubagentType = when (value?.trim()?.lowercase()) {
-            "search" -> SEARCH
-            "browser" -> BROWSER
-            else -> CODING
-        }
-    }
-}
 
 /**
  * Spawns and tracks child agent sessions. This is the Android analogue of
  * pi-web's `spawn_session` / `spawn_subsession` session tools.
  *
- * 委派式语义：调用方 [spawnAndWait] 会**阻塞等待**子智能体跑完并拿到它的最终输出，
- * 像调用普通工具一样；不再需要后台轮询。面板仍可查看历史与 kill。
+ * 委派式语义：调用方 [spawnAndWait] 会**阻塞等待**子智能体跑完并拿到它的最终输出；
+ * [spawnBackground] 则立刻返回，结果稍后以 system note 回注父会话。面板可查看历史与 kill。
  */
 class SubagentManager(
     /**
@@ -98,6 +51,17 @@ class SubagentManager(
     private val browserLockWaitMillis: Long = BROWSER_LOCK_WAIT_MS,
     /** browser 子智能体的进 / 出闸门：跑时由 agent 接管，跑完把页面交还用户并关掉。 */
     private val browserGate: BrowserRunGate = BrowserRunGate(),
+    /**
+     * 后台子智能体的执行作用域（宿主的应用作用域）：必须活在**调用方回合之外** ——
+     * 父回合结束后它还要继续跑，结果以 system note 回注。
+     */
+    private val scope: CoroutineScope,
+    /** 该 id 是否是仍开着的普通会话。子智能体会话不在注册表里，所以嵌套委派不允许开后台。 */
+    private val isOpenSession: (String) -> Boolean,
+    /** 投递完成通知（父会话 id, 子智能体 id, 正文）；父会话已关闭时由宿主直接丢弃。 */
+    private val deliver: suspend (parentId: String, subagentId: String, note: String) -> Unit,
+    /** 同一父会话同时允许的后台子智能体数（对齐 `background_task` 的并发闸）。 */
+    private val maxBackground: Int = MAX_BACKGROUND,
 ) {
     private val _agents = MutableStateFlow<List<SubagentInfo>>(emptyList())
     val agents: StateFlow<List<SubagentInfo>> = _agents.asStateFlow()
@@ -111,6 +75,15 @@ class SubagentManager(
      * 算不出超额 —— 清不掉。
      */
     private val tasks = ConcurrentHashMap<String, SubagentTask>()
+
+    /**
+     * 后台任务的执行 Job，键同 [tasks]；同时与 [backgroundParents] 一起构成
+     * 「父会话 → 后台子智能体」归属表。job 结束（含失败 / 被 kill）时在 finally 里摘除。
+     */
+    private val backgroundJobs = ConcurrentHashMap<String, Job>()
+
+    /** 后台任务 id → 发起委派的父会话 id（[hasRunningBackground] 的判据）。 */
+    private val backgroundParents = ConcurrentHashMap<String, String>()
 
     /**
      * 任务阶段。
@@ -128,7 +101,7 @@ class SubagentManager(
         /** 会话已登记，回合在跑（含「已请求终止、本轮还在收尾」那段时间）。 */
         Running,
 
-        /** 本轮已结束，条目可被回收。**只由** [spawnAndWait] 的 `finally` 置位。 */
+        /** 本轮已结束，条目可被回收。**只由** [runTask] 的 `finally` 置位。 */
         Finished,
     }
 
@@ -185,15 +158,89 @@ class SubagentManager(
         modelId: String? = null,
     ): String {
         val id = newId()
+        publish(id, parentId, prompt, name)
+        return runTask(id, parentId, prompt, timeoutMillis, type, modelId)
+    }
+
+    /**
+     * 后台委派：立刻返回「已启动」，最终输出以 system note 回注父会话（与 `background_task`
+     * 同一条通道）。父回合结束后它继续跑；用户点停止只停回合，不杀后台子智能体。
+     *
+     * 失败一律返回以 [ERROR_PREFIX] 开头的文本：父会话不是普通会话（嵌套委派）、
+     * 超过每会话并发上限。
+     */
+    fun spawnBackground(
+        parentId: String?,
+        prompt: String,
+        name: String,
+        timeoutMillis: Long?,
+        type: SubagentType = SubagentType.CODING,
+        modelId: String? = null,
+    ): String {
+        // 子智能体会话收不到通知（它不在会话注册表里），嵌套开后台等于白跑 —— 明确失败。
+        if (parentId == null || !isOpenSession(parentId)) return "$ERROR_PREFIX $BG_ERR_NOT_SESSION"
+        val id = newId()
+        // 占槽与上限判定同一步：两个并发调用不能同时挤过 [maxBackground]。
+        val admitted = synchronized(backgroundParents) {
+            if (backgroundParents.values.count { it == parentId } >= maxBackground) {
+                false
+            } else {
+                backgroundParents[id] = parentId
+                true
+            }
+        }
+        if (!admitted) return "$ERROR_PREFIX ${BG_ERR_LIMIT.format(maxBackground)}"
+        publish(id, parentId, prompt, name, background = true)
+        backgroundJobs[id] = scope.launch {
+            try {
+                val output = runTask(id, parentId, prompt, timeoutMillis, type, modelId)
+                deliver(parentId, id, subagentNote(id, name, prompt, output, writeOutput(id, output)))
+            } finally {
+                // 先摘归属再摘 job：`hasRunningBackground` 只有在通知投递完才转 false，
+                // 父会话在这之前不会被判空闲淘汰（淘汰后通知就没人收了）。
+                backgroundParents.remove(id)
+                backgroundJobs.remove(id)
+            }
+        }
+        return subagentStartedText(id, type, timeoutMillis)
+    }
+
+    /** 该会话是否还有后台子智能体在跑（含通知投递中）：有则不判空闲，避免会话被淘汰后通知无处投。 */
+    fun hasRunningBackground(parentSessionId: String): Boolean =
+        backgroundParents.containsValue(parentSessionId)
+
+    /** 全文落盘（note 只带尾部）；写不进去就只靠尾部，返回 null。 */
+    private fun writeOutput(id: String, output: String): String? {
+        val workspace = sessionOf(id)?.workspace ?: return null
+        return runCatching {
+            val dir = File(workspace, SUBAGENT_OUTPUT_DIR).apply { mkdirs() }
+            File(dir, "$id.md").writeText(output)
+            "$SUBAGENT_OUTPUT_DIR/$id.md"
+        }.getOrNull()
+    }
+
+    /** 发布记录（面板立即可见）并裁剪历史；会话实例由 [runTask] 登记。 */
+    private fun publish(id: String, parentId: String?, prompt: String, name: String, background: Boolean = false) {
         val now = System.currentTimeMillis()
-        val info = SubagentInfo(id, parentId, name.trim().ifBlank { "子智能体" }, prompt, "working", now, now)
-        val task = SubagentTask(id)
-        tasks[id] = task
+        val info = SubagentInfo(id, parentId, name.trim().ifBlank { "子智能体" }, prompt, "working", now, now, background = background)
+        tasks[id] = SubagentTask(id)
         _agents.update { it + info }
         // 每新增一个子智能体就裁剪一次：超出上限时丢弃最旧的**已结束**条目及其
         // session 对象（含完整消息历史），避免长会话里堆积大量闲置会话造成内存增长。
         pruneHistory()
+    }
 
+    private suspend fun runTask(
+        id: String,
+        parentId: String?,
+        prompt: String,
+        timeoutMillis: Long?,
+        type: SubagentType,
+        modelId: String?,
+    ): String {
+        // 任务条目由 publish 创建并登记（两条入口都在调本函数前 publish 过），这里取回本地引用：
+        // 生命周期判据只认 tasks 表里的这份条目，不另存一份游离的会话 / 阶段。
+        val task = tasks.getValue(id)
         fun finish(status: String, error: String?) =
             patch(id) { it.copy(status = status, error = error, updatedAt = System.currentTimeMillis()) }
 
@@ -272,7 +319,7 @@ class SubagentManager(
     fun kill(id: String) {
         // 先登记终止意图，再尝试中止：记录可能已发布而 session 尚未登记（见 [killed]）。
         killed.add(id)
-        // **不动阶段**：`abort()` 只是把取消递进去，本轮的结束仍只由 [spawnAndWait] 的 `finally`
+        // **不动阶段**：`abort()` 只是把取消递进去，本轮的结束仍只由 [runTask] 的 `finally`
         // 判定。这里若顺手把阶段标成「已完成」式的终态，回收就会把还在收尾的任务丢掉（U45）；
         // 而标成任何「非 Running」的中间态都不会有任何消费者看见（见 [Phase] 的注释）。
         tasks[id]?.session?.abort()
@@ -303,7 +350,7 @@ class SubagentManager(
             .map { it.id }
         ids.forEach { id ->
             killed.add(id)
-            // 同 [kill]：只递取消，不动阶段 —— 本轮的结束只由 `spawnAndWait` 的 `finally` 判定。
+            // 同 [kill]：只递取消，不动阶段 —— 本轮的结束只由 `runTask` 的 `finally` 判定。
             tasks[id]?.session?.abort()
             patch(id) {
                 it.copy(status = "error", error = "parent session closed", updatedAt = System.currentTimeMillis())
@@ -324,6 +371,10 @@ class SubagentManager(
     fun lastText(id: String): String? = tasks[id]?.session?.messages?.value?.lastOrNull()?.text
 
     fun clear() {
+        // 后台任务的会话也在 tasks 里，abort 之外还要收 Job：它的 finally 会摘归属表。
+        backgroundJobs.values.forEach { it.cancel() }
+        backgroundJobs.clear()
+        backgroundParents.clear()
         tasks.keys.forEach { RequestCapture.clear(it) }
         tasks.values.forEach { it.session?.abort() }
         tasks.clear()
@@ -392,6 +443,16 @@ class SubagentManager(
          */
         const val BROWSER_LOCK_WAIT_MS = 10 * 60 * 1000L
 
+        /** 同一父会话同时允许的后台子智能体数：每个都是完整 agent 循环，不设闸会一次打爆进程。 */
+        const val MAX_BACKGROUND = 2
+
+        /** 后台委派失败文案（英文，面向模型；AGENTS.md §4）。 */
+        const val BG_ERR_NOT_SESSION =
+            "Background subagents are only available in a normal coding session, not in a subagent session."
+        const val BG_ERR_LIMIT =
+            "Too many background subagents are running in this session (limit %d). " +
+                "Wait for one to finish, or stop one in the subagents panel."
+
         /**
          * [rootSessionOf] 的纯函数版本：沿 parentId 走到最外层会话。
          * 顺手用 [seen] 防御异常数据造成的环，避免死循环。
@@ -409,86 +470,3 @@ class SubagentManager(
         }
     }
 }
-
-/**
- * `subagent` 工具：把一个任务委派给子智能体并**等待它完成**，返回最终输出。
- *
- * 子智能体分三种类型（[SubagentType]）：`coding` 拥有父会话的全部工具，`search` 只保留
- * 只读工具（read / ls / grep / find 等），`browser` 只保留 `browser_*` 与 read / read_image，
- * 用来驱动会话内浏览器。`browser` **不负责起服务**：先由主会话把 dev server 跑起来，
- * 再把 URL 写进 prompt。浏览器是进程级单例，同类型子智能体跨父会话串行。
- *
- * 与旧的「后台 spawn + 轮询 check」不同，模型像调用普通工具一样拿到结果。同一回合内
- * 发出多个 `subagent` 调用时，内核会并发执行它们（各自等自己的子智能体），可以真正并行。
- */
-class SubagentTool(private val manager: SubagentManager) : Tool {
-    override val name = "subagent"
-    override val category = ToolCategory.EXECUTE
-    override val promptSnippet =
-        "Delegate a task to a subagent and wait for its final result (default timeout 3600s = one hour)"
-
-    // 每个委派是独立会话，互不共享状态：同回合多个 subagent 是并行收益的主要来源。
-    override val isParallelSafe = true
-    override val description =
-        "Run a task in a separate subagent session that shares the same workspace, then wait " +
-            "for it to finish and return its final output. Choose the subagent `type`: \"coding\" " +
-            "(default) inherits the full toolset and can edit files and run commands; \"search\" is " +
-            "restricted to read-only tools (read / ls / grep / find) for locating files, symbols, or " +
-            "usages without side effects; \"browser\" gets browser_* plus read / read_image to drive " +
-            "the in-app dev browser. It cannot start servers: start your dev server first (for " +
-            "example with background_task or container_shell) and pass the URL in the prompt. Only " +
-            "one browser subagent runs at a time across sessions. To parallelize independent " +
-            "subtasks, issue several subagent calls in one turn and they run concurrently. Real " +
-            "tasks usually need at least one hour (3600s) — pass a larger `timeout` for longer work. " +
-            "Use `model` to pick the model for this run (e.g. a cheaper one for light tasks)."
-    override val parameters = schemaOf(
-        props(
-            "prompt" to strProp("The task for the subagent to perform"),
-            "name" to strProp("Short human-readable name for the subagent (optional)"),
-            "type" to strProp(
-                "Subagent capability: \"coding\" (default) has the full toolset and may modify files " +
-                    "or run commands; \"search\" is limited to read-only tools (read / ls / grep / find) " +
-                    "and should be used when you only need to locate files, symbols, or usages; " +
-                    "\"browser\" drives the in-app browser (browser_* + read / read_image) and needs " +
-                    "an already-running URL — start the dev server yourself first.",
-            ),
-            "timeout" to numProp(
-                "Timeout in seconds (default $DEFAULT_TIMEOUT_SECONDS = one hour; 0 disables). " +
-                    "Give real tasks at least one hour (3600) unless the work is genuinely small.",
-            ),
-            "model" to strProp(
-                "Optional model id for this subagent run (e.g. a cheaper model for light tasks). " +
-                    "Omit to use the configured subagent model or inherit the parent session's model.",
-            ),
-        ),
-        "prompt",
-    )
-
-    override suspend fun execute(args: JsonObject, ctx: ToolContext): ToolResult {
-        val prompt = args.reqStr("prompt")
-        val name = args.str("name") ?: "子智能体"
-        val type = SubagentType.from(args.str("type"))
-        val timeoutSec = subagentTimeoutSeconds(args.int("timeout"))
-        val timeoutMillis = timeoutSec.takeIf { it > 0 }?.toLong()?.times(1000)
-        val output = manager.spawnAndWait(
-            ctx.sessionId, prompt, name, timeoutMillis, type,
-            modelId = args.str("model")?.takeIf { it.isNotBlank() },
-        )
-        return ToolResult(output, isError = output.startsWith(SubagentManager.ERROR_PREFIX))
-    }
-
-    companion object {
-        /**
-         * 默认超时一小时（U58 ③）：长任务（读大仓、跑测试、写多文件）是常态，
-         * 5 分钟会把它们反复掐断，模型看到超时后往往改小范围重试而不是调大。
-         * 只改子智能体 —— `container_shell` 的 300s 不动（那是单条命令的合理上界）。
-         */
-        const val DEFAULT_TIMEOUT_SECONDS = 3600
-    }
-}
-
-/**
- * `timeout` 参数的解析：缺省取 [SubagentTool.DEFAULT_TIMEOUT_SECONDS]，显式值原样保留
- * （`0` = 不限时）。抽成纯函数供 JVM 用例直接判「缺省 / 不限时 / 显式」三态（U58 ③）。
- */
-internal fun subagentTimeoutSeconds(raw: Int?): Int = raw ?: SubagentTool.DEFAULT_TIMEOUT_SECONDS

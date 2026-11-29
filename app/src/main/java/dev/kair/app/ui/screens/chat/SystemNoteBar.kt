@@ -3,6 +3,7 @@ package dev.kair.app.ui.screens.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -34,6 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import dev.kair.app.R
+import dev.kair.app.ui.components.pressLayer
+import dev.kair.app.ui.components.rememberPressLayer
 
 /**
  * 宿主注入的系统提示（后台任务完成 / 工具集变化）：**分隔条**，不是卡片。
@@ -93,6 +97,11 @@ internal fun SystemNoteBar(text: String) {
             Box(Modifier.weight(1f).height(1.dp).background(line))
         }
         if (open) {
+            // 整块都是点击面（与 TraceBlock 同口径）：展开后点正文 / 留白任意处都能收起，
+            // 不必再回去找头行。单指点按归 clickable，长按选字仍由 SelectionContainer 接管。
+            val noteInteraction = remember { MutableInteractionSource() }
+            val noteLayer = rememberPressLayer(noteInteraction)
+            val noteLayerColor = MaterialTheme.colorScheme.onSurface
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -100,6 +109,8 @@ internal fun SystemNoteBar(text: String) {
                     .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
                     .border(1.dp, line, RoundedCornerShape(12.dp))
+                    .clickable(interactionSource = noteInteraction, indication = null) { open = !open }
+                    .pressLayer(noteLayer, noteLayerColor)
                     .padding(10.dp),
             ) {
                 SelectionContainer {

@@ -369,12 +369,20 @@ class SessionAssemblyGoldenTest {
         // 2026-11-23 删除「Linux 端口」面板：能力段去掉「the "Linux 端口" panel only lists
         // listeners」一句。SYSTEM / SEGMENTS / 整体三组 digest **有意**变化；
         // TOOLS / PROVIDER / ISSUES / COMPACTION / WINDOW / FINGERPRINT 逐字未动。
-        const val GOLDEN_DIGEST = "9f88f2d815313a273ec172e07950c3e4dfb4f68593f22dab977523811a50c4c6"
+        // 2026-11-27 U117：subagent 工具提示词加 background 说明，SYSTEM / TOOLS / SEGMENTS /
+        // 整体四组 digest **有意**变化（工具面字节，见交接）；其余五组逐字未动作证。
+        // 2026-11-27 U118：ask_user 的 options 描述加「推荐项排第一」+ 一条对应守则，
+        // 仍只动这四组（模型输入契约的有意变更，见 docs/tasks/2026-11-27-U118-提问卡推荐项与长选项全文.md）。
+        // 2026-11-29 U121：ask_user 的入参 schema 从单问改为 `questions` 数组（1~4 问），
+        // 描述与守则同步改写 —— 前缀字节**有意**变化一次。SYSTEM / TOOLS / SEGMENTS / 整体
+        // 四组 digest 因此重钉；PROVIDER / ISSUES / COMPACTION / WINDOW / FINGERPRINT 逐字
+        // 未动，证明变动只落在 ask_user 的模型输入契约，没有顺手改坏别的分组。
+        const val GOLDEN_DIGEST = "b3737661579963e5554b9d8233d85f0b1fcbd43dd1af14dfdc07008174ffe9f4"
         const val PROVIDER_DIGEST = "968eb5b0fd75d86dbd89f2203e9fd682792532779dfed7c3d782bd8ebf199671"
-        const val SYSTEM_DIGEST = "8bbf1f5018e867ff79f0e32f484a495d733f85efc6ac369961faef69d32340a3"
-        const val TOOLS_DIGEST = "ec8d6b16d563c495dd9e44082bd08ecb54c3f22994ee331ede5bdf446cde3d84"
+        const val SYSTEM_DIGEST = "b8f670fceb34de53644eeda7701ebda5c50e2adf2dc6c6a1a56a566cffbc9ae6"
+        const val TOOLS_DIGEST = "23abfb91165d9d8b2ad4138411714a290fb2d1fcd19f9962503dde147821e2c2"
         const val ISSUES_DIGEST = "0299cbb3d7059627dd90883b9d12deb4775a00d21fb6984159fe7e578da2231b"
-        const val SEGMENTS_DIGEST = "12a33df6a94b8bf3b6a082640c167b2a84b14e3268f2e9c33bc094a4d8550b19"
+        const val SEGMENTS_DIGEST = "4414f09f304f4ec3ea86b7f0fa037017b2982c05fbadae832c495e2ee6142eaa"
         const val COMPACTION_DIGEST = "1d8432601c998bfaca7ccccb4d433e95667c8d73f48f2ac3034bca9d93993c43"
         const val WINDOW_DIGEST = "34245a672b82ac881c29de7f1927e16571343dfc8ef458570ab127b214b107ea"
         const val FINGERPRINT_DIGEST = "a30123ae81e7f8b382a6979f300cc24fe388aaab04f62b8553e3a84e1a9e5756"

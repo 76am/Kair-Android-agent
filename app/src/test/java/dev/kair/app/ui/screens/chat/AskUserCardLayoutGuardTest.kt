@@ -77,6 +77,23 @@ class AskUserCardLayoutGuardTest {
         )
     }
 
+    @Test
+    fun `ask card shows full option text and marks the first one as recommended`() {
+        val body = functionBody("AskUserCard")
+        assertFalse(
+            "选项不得再被 maxLines 截断（U118）：用户在回答前必须看到完整文本，看不全就会稀里糊涂地点。" +
+                "当前函数体：\n$body",
+            Regex("""maxLines\s*=""").containsMatchIn(body),
+        )
+        assertTrue(
+            "第一项的「推荐」必须由界面渲染（U118）：既要徽标与索引遍历，也要钉住只在第一项渲染；" +
+                "不能依赖模型在文本里自写。当前函数体：\n$body",
+            body.contains("R.string.ask_recommended") &&
+                body.contains("forEachIndexed") &&
+                body.contains("index == 0"),
+        )
+    }
+
     private fun functionBody(name: String): String {
         val scanned = KotlinSourceScanner.scan(source).singleOrNull { it.name == name }
             ?: error("ApprovalCards.kt 里找不到 $name —— 守卫扫描落空，不等于通过")

@@ -1,5 +1,7 @@
 package dev.kair.app.core.subagent
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -49,6 +51,9 @@ class SubagentTimeoutTest {
         SubagentManager(
             createSession = { _, _, _, _, _ -> error("文案用例不该创建子智能体会话") },
             workspaceOf = { null },
+            scope = CoroutineScope(SupervisorJob()),
+            isOpenSession = { true },
+            deliver = { _, _, _ -> },
         ),
     )
 }

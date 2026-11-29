@@ -46,9 +46,12 @@ internal class CompactContextTool(private val enabled: () -> Boolean) : Tool {
             )
         }
         ctx.requestCompact()
+        // 文案用「已完成」而不是「将要压缩」：工具返回时只置位，真正的压缩在**下一次请求装配前**跑完，
+        // 模型读到这句时压缩已经结束，写将来时会让它以为还在等，停下或重复请求。
         return ToolResult(
-            "Compaction requested. The conversation will be compacted before the next request; " +
-                "earlier turns may be replaced by a summary checkpoint.",
+            "Compaction completed. Earlier turns are now a summary checkpoint and the most recent turns " +
+                "are kept verbatim. Continue the task, or give the user a brief progress update if that " +
+                "fits better. Do not repeat this call.",
         )
     }
 }

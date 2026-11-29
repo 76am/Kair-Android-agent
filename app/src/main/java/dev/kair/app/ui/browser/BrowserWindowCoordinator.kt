@@ -10,7 +10,7 @@ import dev.kair.app.core.browser.BrowserActionException
 /** 截图抓帧的窗口来源。渲染只有一扇常驻小窗，不再区分面板 / 悬浮窗。 */
 internal data class CaptureFrame(val window: Window)
 
-/** 截图宿主：抓帧前确保窗口完整可见（贴边时滑回），然后交出窗口。 */
+/** 截图宿主：窗口常驻且总是完整可见，直接把窗口交给调用方抓帧。 */
 internal interface CaptureHost {
     suspend fun <T> withVisibleCapture(capture: suspend (CaptureFrame) -> T): T
 }

@@ -117,8 +117,10 @@ class MethodSizeGuardTest {
         // 2026-11-25 由 517 上调到 **525**（+8，实测）：展开体行级虚拟化的接线 —— 展开态
         // `rememberFoldExpansion()`、`buildRows` 与 `FeedRowItem` 各一处；行模型 / 行渲染 /
         // 分段描边全在新文件 `FeedRows.kt`（340 行，不进白名单），本屏只是装配。
+        // 2026-11-29 U121（ask_user 多问）由 525 **上调到 527**（+2，实测）：同 SourceSizeGuardTest
+        // 条目 —— 新增 `askDeadlines` 收集与一行理由注释，卡片拿闸门真实截止时刻算倒计时。
         "app/src/main/java/dev/kair/app/ui/screens/chat/ChatScreen.kt" to mapOf(
-            "ChatScreen" to 525,
+            "ChatScreen" to 527,
         ),
         // 插件页：筛选 / 详情 / 卸载确认同屏。无拆分计划。
         "app/src/main/java/dev/kair/app/ui/screens/PluginsScreen.kt" to mapOf(

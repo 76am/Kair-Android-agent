@@ -43,7 +43,6 @@ import dev.kair.app.core.tools.LocalCommandRunner
 import dev.kair.app.core.tools.Tool
 import dev.kair.app.core.tools.ToolRegistry
 import dev.kair.app.core.tools.builtinTools
-import dev.kair.app.ui.browser.browserRunGate
 import dev.kair.app.ui.plugins.builtin.AskUserGate
 import dev.kair.app.ui.plugins.builtin.ContextPlugin
 import dev.kair.app.ui.plugins.builtin.McpPlugin
@@ -253,7 +252,7 @@ class AppContainer(
         // （其内是限流窗口 `pluginSendLog`）都声明在本行之后，构造时求值会拿到未初始化的引用。内部类到运行时才读，
         // 同时把「按会话登记了什么」这份清单从装配主体里挪了出去。
         resources = SessionResourceBinder(),
-        describe = { s -> SessionDescriptor(s.id, s.workspace, !s.isBusy && s.queue.value.isEmpty() && !backgroundTasks.hasRunning(s.id)) },
+        describe = { s -> sessionDescriptor(s) { backgroundTasks.hasRunning(it) || subagents.hasRunningBackground(it) } },
         discardAction = { it.discard() },
     )
 
@@ -339,8 +338,7 @@ class AppContainer(
         // 解析不到就返回 null 让 SubagentManager 失败 —— **不回退**「最近活跃工作区」：
         // 那会让 A 会话发起的委派落进 B 的项目里（AGENTS.md §10.4 明令禁止的形态）。
         // 嵌套委派的上级工作区由 SubagentManager 自己优先解析，不走这里。
-        subagents = SubagentManager(::createSubAgentSession, workspaceOf = { id -> id?.let { sessions.get(it)?.workspace } },
-            browserGate = browserRunGate(env.appContext))
+        subagents = subagentsOf(this, ::createSubAgentSession, env.appContext)
         // subagent 工具由 SubagentsPlugin 经 ctx.tool() 贡献，
         // 走插件贡献点，resyncTools() 重建终序时会重新装回（不在此直接注册）。
 

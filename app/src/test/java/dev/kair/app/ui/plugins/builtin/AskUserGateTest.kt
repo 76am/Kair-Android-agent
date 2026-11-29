@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -71,6 +72,20 @@ class AskUserGateTest {
         assertEquals("a1", gate.firstPending()?.id)
         gate.resolve("a1", "A-answer")
         assertEquals("A-answer", a.await())
+    }
+
+    @Test
+    fun `exposes the deadline while waiting and clears it after the answer`() = runBlocking {
+        val gate = AskUserGate(timeoutMillis = 60_000)
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { gate.ask(req("q1")) }
+
+        val deadline = gate.deadlines.value["s1"]
+        assertNotNull("等待中必须给出截止时刻，卡片才能显示真实倒计时", deadline)
+        assertTrue(deadline!! > System.currentTimeMillis())
+
+        gate.resolve("q1", "ok")
+        assertEquals("ok", pending.await())
+        assertNull("作答后截止时刻必须清掉，避免下一问沿用旧 deadline", gate.deadlines.value["s1"])
     }
 
     @Test

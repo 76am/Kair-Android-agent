@@ -67,21 +67,24 @@ class KeepAlivePlugin(private val container: AppContainer) : Plugin {
             ),
         )
 
-        // 观察「常驻开关 ∪ 是否有会话在跑 ∪ 是否有后台任务 ∪ 悬浮窗可见」：
+        // 观察「常驻开关 ∪ 是否有会话在跑 ∪ 是否有后台任务 ∪ 是否有后台子智能体 ∪ 悬浮窗可见」：
         // 任一成立就维持前台服务。后台任务不算会话运行（回合已结束），但同样要跑进程，
         // 息屏被冻结就永远收不了尾；悬浮窗可见期间进程被冻结，切到后台的 agent 动作与
         // 截图都会断，所以也并进来（复用同一个服务，不新增通知）。
+        // 后台子智能体同理：父会话空闲时它还在跑自己的回合，进程被冻结就断在半路。
         container.scope.launch {
             combine(
                 container.keepAlive,
                 container.runningSessions,
                 container.backgroundTasks.tasks,
+                container.subagents.agents,
                 BrowserOverlayPresence.visible,
-            ) { always, running, tasks, overlay ->
+            ) { always, running, tasks, subagents, overlay ->
                 val background = tasks.count { it.running }
+                val detached = subagents.count { it.background && it.status == "working" }
                 val overlayCount = if (overlay) 1 else 0
-                (always || running.isNotEmpty() || background > 0 || overlay) to
-                    (running.size + background + overlayCount)
+                (always || running.isNotEmpty() || background > 0 || detached > 0 || overlay) to
+                    (running.size + background + detached + overlayCount)
             }.collect { (active, count) ->
                 if (active) startService(count) else KairForegroundService.stop(container.appContext)
             }

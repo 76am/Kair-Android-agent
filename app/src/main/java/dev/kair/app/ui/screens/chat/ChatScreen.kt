@@ -141,6 +141,8 @@ fun ChatScreen(
     val lastCompaction by session.lastCompaction.collectAsState()
     val pendingApproval by container.approvalGate.pending.collectAsState()
     val pendingAsk by container.askUserGate.pending.collectAsState()
+    // 提问的截止时刻与待答项同源：卡片按它显示真实倒计时，转屏不会重置。
+    val askDeadlines by container.askUserGate.deadlines.collectAsState()
     // 审批 / 提问闸门按**展示会话**索引：每个会话各自持有待处理请求，切到别的会话时
     // 不会把上一个会话的卡片带过来（见 Issue #8），不同会话也不会互相排队遮挡。
     // 子智能体发起的请求带有 ownerSessionId（顶层父会话）：按它归属，否则子智能体
@@ -460,7 +462,7 @@ fun ChatScreen(
 
             // 提问面板：agent 调用 ask_user 后挂起在此，直到用户作答或跳过。
             myAsk?.let { req ->
-                AskUserCard(req, container.askUserGate.timeoutSeconds) { answer ->
+                AskUserCard(req, askDeadlines[sessionId]) { answer ->
                     container.askUserGate.resolve(req.id, answer)
                 }
             }

@@ -28,7 +28,6 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -63,7 +62,7 @@ class OpenAiProvider : ProviderTransport {
         val body = buildBody(request, config)
         val builder = Request.Builder()
             .url(url)
-            .post(body.toString().toRequestBody(jsonMedia))
+            .post(jsonRequestBody(body, jsonMedia))
             .header("Content-Type", "application/json")
             // 交给共享拦截器按会话记录真实请求，供「请求诊断」面板导出。
             .tag(CaptureTag::class.java, CaptureTag(request.sessionId))

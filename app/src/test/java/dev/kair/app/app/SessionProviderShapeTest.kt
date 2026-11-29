@@ -140,7 +140,9 @@ class SessionProviderShapeTest {
         )
 
         val executor = strippedRepo("app/src/main/java/dev/kair/app/core/agent/TurnExecutor.kt")
-        val stream = body(executor, "suspend fun streamAssistant(", "private fun hydrateAttachments(")
+        // U123：`hydrateAttachments` 与图片预算一起搬进 `RequestProjections.kt`（请求期投影自成一格），
+        // 切片尾巴跟着换成 streamAssistant 之后的下一个成员。
+        val stream = body(executor, "suspend fun streamAssistant(", "private data class ToolCallAcc(")
         val asked = Regex("""host\.inputs\(\)""").findAll(stream).count()
         assertEquals(
             "`streamAssistant` 里 `host.inputs()` 必须恰好调用一次（实际 $asked 次）—— 快照的消费契约是" +

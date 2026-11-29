@@ -644,7 +644,9 @@
     <string name="ask_input_hint">输入答案</string>
     <string name="ask_send">回答</string>
     <string name="ask_skip">跳过</string>
-    <string name="ask_timeout_hint">%1$d 秒内无人回答将自动跳过并结束本次调用</string>
+    <string name="ask_recommended">推荐</string>
+    <string name="ask_timeout_countdown">%1$s 后无人回答将自动跳过并结束本次调用</string>
+    <string name="ask_progress">第 %1$d / %2$d 问</string>
 
     <!-- 工具调用审批面板 -->
     <string name="approval_subagent_label">拦截子智能体</string>
