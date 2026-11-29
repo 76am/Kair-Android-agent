@@ -501,10 +501,11 @@ class DocsConsistencyTest {
          * 白名单之外的都不扫：`docs/adr`（拍板记录）、`docs/review` / `docs/handoff`
          * （时点记录）、`docs/tasks` 与 `docs/架构加固计划.md`（候选形状）。
          */
+        // 公开快照：内部流程文档（团队分工）不随公开库分发。它本身没有 TurnState 行，
+        // 上面两份已写全四个状态名，守卫覆盖面不变。
         val TURN_STATE_DOCS = listOf(
             "docs/架构与内核边界.md",
             "AGENTS.md",
-            "docs/团队分工与交付流程.md",
         )
 
         val CJK = Regex("""[\u3400-\u9FFF]""")
